@@ -32,12 +32,16 @@ export function createApp(db: Db, queue: IngestQueue) {
   app.use("/api/conversations", requireAuth(db), conversationsRouter(db));
 
   app.use((_req, res) => void res.status(404).json({ error: "Not found" }));
-  app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
+  app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof multer.MulterError) {
       const tooBig = err.code === "LIMIT_FILE_SIZE";
-      return void res
-        .status(tooBig ? 413 : 400)
-        .json({ error: tooBig ? `File is larger than ${config.MAX_UPLOAD_MB} MB.` : err.message });
+      const reply = () =>
+        res.status(tooBig ? 413 : 400).json({ error: tooBig ? `File is larger than ${config.MAX_UPLOAD_MB} MB.` : err.message });
+      // Drain the rest of the body first: closing mid-upload makes the web proxy report a 500 instead of this error.
+      if (req.readableEnded) return void reply();
+      req.on("end", reply).on("error", () => res.destroy());
+      req.resume();
+      return;
     }
     if (err?.type === "entity.parse.failed") return void res.status(400).json({ error: "Invalid JSON body." });
     console.error(err);
