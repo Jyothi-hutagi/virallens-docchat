@@ -1,0 +1,40 @@
+import path from "node:path";
+import { z } from "zod";
+
+const schema = z.object({
+  NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
+  API_PORT: z.coerce.number().default(4000),
+  // Empty => embedded Postgres (PGlite) persisted under DATA_DIR. Set to use a real Postgres with pgvector.
+  DATABASE_URL: z.string().optional(),
+  DATA_DIR: z.string().default(path.resolve(process.cwd(), "data")),
+  WEB_ORIGIN: z.string().default("http://localhost:3000"),
+
+  AI_PROVIDER: z.enum(["openai", "mock"]).default("openai"),
+  OPENAI_API_KEY: z.string().optional(),
+  // Any OpenAI-compatible endpoint (OpenAI, Azure proxy, OpenRouter, Ollama, ...)
+  OPENAI_BASE_URL: z.string().optional(),
+  CHAT_MODEL: z.string().default("gpt-4.1-mini"),
+  EMBEDDING_MODEL: z.string().default("text-embedding-3-small"),
+  EMBEDDING_DIMENSIONS: z.coerce.number().default(1536),
+
+  MAX_UPLOAD_MB: z.coerce.number().default(30),
+  SESSION_DAYS: z.coerce.number().default(14),
+});
+
+const parsed = schema.safeParse(process.env);
+if (!parsed.success) {
+  console.error("Invalid environment:", parsed.error.issues);
+  process.exit(1);
+}
+
+export const config = parsed.data;
+
+export function assertAiConfigured() {
+  if (config.AI_PROVIDER === "openai" && !config.OPENAI_API_KEY) {
+    console.error(
+      "\nOPENAI_API_KEY is not set. Copy .env.example to .env and add a key " +
+        "(or set AI_PROVIDER=mock to run without a model — answers will be fake).\n",
+    );
+    process.exit(1);
+  }
+}

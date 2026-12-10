@@ -1,0 +1,142 @@
+import type { Db } from "../db/index.js";
+import { toVector } from "../db/index.js";
+import { ai } from "../ai/provider.js";
+import { summarizePrompt } from "../rag/prompts.js";
+import { chunkPages, type Chunk } from "./chunk.js";
+import { extract, ExtractionError } from "./extract.js";
+import { readFile, removeFile } from "./storage.js";
+
+const CONCURRENCY = 2;
+
+/** Small in-process job queue. Jobs are resumable: state lives in document_versions.status. */
+export class IngestQueue {
+  private pending: string[] = [];
+  private running = 0;
+  private idleWaiters: (() => void)[] = [];
+
+  constructor(private db: Db) {}
+
+  enqueue(versionId: string) {
+    this.pending.push(versionId);
+    this.pump();
+  }
+
+  /** Re-queue work interrupted by a restart. */
+  async resume() {
+    const { rows } = await this.db.query(
+      `SELECT id FROM document_versions WHERE status IN ('queued','processing') ORDER BY created_at`,
+    );
+    rows.forEach((r) => this.enqueue(r.id));
+  }
+
+  /** Resolves when no jobs are running or pending (used by tests). */
+  idle(): Promise<void> {
+    if (!this.running && !this.pending.length) return Promise.resolve();
+    return new Promise((r) => this.idleWaiters.push(r));
+  }
+
+  private pump() {
+    while (this.running < CONCURRENCY && this.pending.length) {
+      const id = this.pending.shift()!;
+      this.running++;
+      ingestVersion(this.db, id)
+        .catch((err) => console.error(`[ingest] ${id} crashed`, err))
+        .finally(() => {
+          this.running--;
+          this.pump();
+          if (!this.running && !this.pending.length) this.idleWaiters.splice(0).forEach((r) => r());
+        });
+    }
+  }
+}
+
+export async function ingestVersion(db: Db, versionId: string) {
+  const { rows } = await db.query(
+    `SELECT v.*, d.title FROM document_versions v JOIN documents d ON d.id = v.document_id WHERE v.id = $1`,
+    [versionId],
+  );
+  const v = rows[0];
+  if (!v || !["queued", "processing"].includes(v.status)) return;
+  await db.query(`UPDATE document_versions SET status = 'processing', error = NULL WHERE id = $1`, [versionId]);
+
+  try {
+    const kind = v.filename.toLowerCase().split(".").pop() === "markdown" ? "md" : v.filename.toLowerCase().split(".").pop();
+    const extracted = await extract(await readFile(v.storage_path), kind);
+    const chunks = chunkPages(extracted.pages);
+    if (!chunks.length) throw new ExtractionError("No readable text found in this file.");
+
+    const embeddings = await ai().embed(chunks.map((c) => embeddingInput(v.title, c)));
+    const { summary, questions } = await summarize(v.title, chunks);
+
+    const activated = await db.transaction(async (tx) => {
+      // The document may have been deleted, or a newer version uploaded, while we were working.
+      const doc = (
+        await tx.query(`SELECT current_version_id FROM documents WHERE id = $1 FOR UPDATE`, [v.document_id])
+      ).rows[0];
+      if (!doc) return { ok: false as const };
+      const prev = doc.current_version_id
+        ? (await tx.query(`SELECT id, version, storage_path FROM document_versions WHERE id = $1`, [doc.current_version_id])).rows[0]
+        : undefined;
+      if (prev && prev.version > v.version) return { ok: false as const };
+
+      for (let i = 0; i < chunks.length; i++) {
+        const c = chunks[i]!;
+        await tx.query(
+          `INSERT INTO chunks (user_id, document_id, version_id, ordinal, page_start, page_end, section, content, embedding)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::vector)`,
+          [v.user_id, v.document_id, versionId, c.ordinal, c.pageStart, c.pageEnd, c.section, c.content, toVector(embeddings[i]!)],
+        );
+      }
+      await tx.query(
+        `UPDATE document_versions SET status='ready', ready_at=now(), page_count=$2, chunk_count=$3,
+           summary=$4, suggested_questions=$5, warnings=$6 WHERE id=$1`,
+        [versionId, extracted.pageCount, chunks.length, summary, JSON.stringify(questions), JSON.stringify(extracted.warnings)],
+      );
+      // Atomic switch: from this commit on, only the new version is retrievable.
+      await tx.query(`UPDATE documents SET current_version_id=$2, updated_at=now() WHERE id=$1`, [v.document_id, versionId]);
+      if (prev) {
+        await tx.query(`DELETE FROM chunks WHERE version_id = $1`, [prev.id]);
+        await tx.query(`UPDATE document_versions SET status='superseded', storage_path=NULL WHERE id=$1`, [prev.id]);
+      }
+      return { ok: true as const, prevPath: prev?.storage_path as string | undefined };
+    });
+
+    if (!activated.ok) {
+      await db.query(`UPDATE document_versions SET status='superseded', storage_path=NULL WHERE id=$1`, [versionId]);
+      await removeFile(v.storage_path);
+      return;
+    }
+    await removeFile(activated.prevPath);
+  } catch (err) {
+    const message =
+      err instanceof ExtractionError ? err.message : "Processing failed. Please try uploading again.";
+    if (!(err instanceof ExtractionError)) console.error(`[ingest] ${versionId}`, err);
+    await db.query(`UPDATE document_versions SET status='failed', error=$2 WHERE id=$1`, [versionId, message]);
+  }
+}
+
+/** Embedding text carries document/section context so short chunks still match topical queries. */
+export function embeddingInput(title: string, c: Chunk) {
+  return [`Document: ${title}`, c.section ? `Section: ${c.section}` : "", "", c.content].filter(Boolean).join("\n");
+}
+
+async function summarize(title: string, chunks: Chunk[]) {
+  // Opening of the document plus a sample from the rest, capped to keep cost bounded.
+  const head = chunks.slice(0, 4).map((c) => c.content);
+  const step = Math.max(1, Math.floor(chunks.length / 6));
+  const sample = chunks.slice(4).filter((_, i) => i % step === 0).slice(0, 4).map((c) => c.content);
+  const excerpt = [...head, ...sample].join("\n...\n").slice(0, 12000);
+  try {
+    const raw = await ai().complete("summarize", summarizePrompt(title, excerpt), { json: true });
+    const parsed = JSON.parse(raw);
+    return {
+      summary: typeof parsed.summary === "string" ? parsed.summary.slice(0, 1200) : null,
+      questions: Array.isArray(parsed.questions)
+        ? parsed.questions.filter((q: unknown) => typeof q === "string").slice(0, 4)
+        : [],
+    };
+  } catch (err) {
+    console.warn("[ingest] summary failed", err);
+    return { summary: null, questions: [] as string[] };
+  }
+}
