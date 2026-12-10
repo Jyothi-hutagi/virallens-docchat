@@ -37,6 +37,13 @@ describe("verifyAnswer", () => {
     expect(r.citations.map((c) => c.label)).toEqual([1]);
   });
 
+  it("splits grouped citations and still drops unknown ids", () => {
+    const sources = [src("Knows React."), src("Uses Redux."), src("Built dashboards.")];
+    const r = verifyAnswer("He knows React [S1, S2; S9]. He built dashboards [S2-S3].", sources);
+    expect(r.content).toBe("He knows React [S1][S2]. He built dashboards [S2][S3].");
+    expect(r.citations.map((c) => c.label)).toEqual([1, 2, 3]);
+  });
+
   it("flags uncited answers", () => {
     expect(verifyAnswer("Rent is due monthly.", [src("Rent is due monthly.")]).status).toBe("unverified");
   });

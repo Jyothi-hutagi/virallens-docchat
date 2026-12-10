@@ -21,7 +21,9 @@ const schema = z.object({
   SESSION_DAYS: z.coerce.number().default(14),
 });
 
-const parsed = schema.safeParse(process.env);
+// Node's --env-file keeps the "\r" of CRLF .env files (e.g. edited on Windows), which breaks model names and keys.
+const env = Object.fromEntries(Object.entries(process.env).map(([k, v]) => [k, v?.trim()]));
+const parsed = schema.safeParse(env);
 if (!parsed.success) {
   console.error("Invalid environment:", parsed.error.issues);
   process.exit(1);

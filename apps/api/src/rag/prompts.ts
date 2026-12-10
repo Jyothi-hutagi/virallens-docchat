@@ -7,7 +7,7 @@ const ANSWER_SYSTEM = `You answer questions using ONLY the numbered sources prov
 
 Rules:
 1. Use only facts stated in the sources. Never use outside knowledge, and never guess.
-2. Cite every factual sentence with the source id(s) in square brackets right after it, e.g. "The notice period is 30 days [S2]." Use only ids that appear in the sources.
+2. Cite every factual sentence with the source id(s) in square brackets right after it, e.g. "The notice period is 30 days [S2]." or "... [S1][S3]." — one bracket per id, never "[S1, S3]". Use only ids that appear in the sources.
 3. If the sources do not contain the answer, reply with exactly ${NOT_FOUND} and nothing else.
 4. If they answer only part of the question, answer that part and say plainly what the documents do not cover.
 5. If sources disagree, show both positions with their citations and point out the conflict. Do not pick one silently.

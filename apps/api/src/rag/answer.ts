@@ -134,7 +134,7 @@ export function verifyAnswer(raw: string, sources: RetrievedChunk[]) {
   }
 
   const used = new Set<number>();
-  const content = text
+  const content = expandCitationGroups(text)
     .replace(/\[S(\d+)\]/g, (m, n) => {
       const i = Number(n);
       if (i >= 1 && i <= sources.length) {
@@ -173,6 +173,27 @@ export function verifyAnswer(raw: string, sources: RetrievedChunk[]) {
     }
   }
   return { status: (notes.length ? "unverified" : "answered") as AnswerStatus, content, citations, notes };
+}
+
+/**
+ * Models don't always use one bracket per source: "[S1, S2]", "[S1; S3]", "[S2-S4]" are rewritten to
+ * "[S1][S2]" etc. so every id goes through the same validation. Ranges are capped so "[S1-S999999]" stays cheap.
+ */
+function expandCitationGroups(text: string) {
+  return text.replace(/\[\s*S\d+(?:\s*(?:,|;|&|and|-|–)\s*S?\d+)+\s*\]/gi, (group) => {
+    const ids: number[] = [];
+    for (const part of group.slice(1, -1).split(/\s*(?:,|;|&|\band\b)\s*/i)) {
+      const range = part.match(/^S?(\d+)\s*[-–]\s*S?(\d+)$/i);
+      if (range) {
+        const [a, b] = [Number(range[1]), Number(range[2])];
+        for (let i = a; i <= Math.min(b, a + 20); i++) ids.push(i);
+      } else {
+        const n = part.match(/^S?(\d+)$/i);
+        if (n) ids.push(Number(n[1]));
+      }
+    }
+    return ids.map((i) => `[S${i}]`).join("");
+  });
 }
 
 /** Normalised numbers worth checking: anything with 2+ digits or a decimal point. */

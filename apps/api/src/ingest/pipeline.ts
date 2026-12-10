@@ -1,3 +1,4 @@
+import OpenAI from "openai";
 import type { Db } from "../db/index.js";
 import { toVector } from "../db/index.js";
 import { ai } from "../ai/provider.js";
@@ -119,8 +120,14 @@ export async function ingestVersion(db: Db, versionId: string) {
     }
     await removeFile(activated.prevPath);
   } catch (err) {
+    // Auth, quota and outage errors from the AI service aren't fixed by re-uploading the same file.
+    const aiDown = err instanceof OpenAI.APIError && (!err.status || [401, 403, 429].includes(err.status) || err.status >= 500);
     const message =
-      err instanceof ExtractionError ? err.message : "Processing failed. Please try uploading again.";
+      err instanceof ExtractionError
+        ? err.message
+        : aiDown
+          ? "The AI service is unavailable right now, so this file couldn't be indexed. Use Retry in a few minutes."
+          : "Processing failed. Please try uploading again.";
     if (!(err instanceof ExtractionError)) console.error(`[ingest] ${versionId}`, err);
     await db.query(`UPDATE document_versions SET status='failed', error=$2 WHERE id=$1`, [versionId, message]);
   }
