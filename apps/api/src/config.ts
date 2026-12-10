@@ -16,6 +16,10 @@ const schema = z.object({
   CHAT_MODEL: z.string().default("gpt-4.1-mini"),
   EMBEDDING_MODEL: z.string().default("text-embedding-3-small"),
   EMBEDDING_DIMENSIONS: z.coerce.number().default(1536),
+  // Below this cosine similarity (and with no keyword hit) a question is "not found" without calling the model.
+  // Scales differ per embedding model: measured off-topic vs answerable maxima were 0.45-0.49 vs 0.70-0.82
+  // for gemini-embedding-001 (use 0.6); 0.2 is an unmeasured default for text-embedding-3-small.
+  RELEVANCE_THRESHOLD: z.coerce.number().min(0).max(1).default(0.2),
 
   MAX_UPLOAD_MB: z.coerce.number().default(30),
   SESSION_DAYS: z.coerce.number().default(14),

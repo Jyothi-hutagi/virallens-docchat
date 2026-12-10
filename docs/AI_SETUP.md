@@ -53,6 +53,30 @@ browser checks the size before uploading.
 **Lesson, now in `CLAUDE.md`:** verify behaviour at the boundary users actually hit (through the proxy, with a
 realistically large file) instead of trusting a reading of the docs.
 
+### Tests that could only pass: the mock model always cited correctly
+
+The citation checks were written and tested against the built-in mock model, which always writes `[S1]`.
+The agent reported the grounding checks as done. The first question against a real model (Gemini) came
+back as "…has used it in projects and work experience [S1, S2, S3]". `verifyAnswer` only recognised one id
+per bracket, so the grouped tag was shown as raw text, never validated, and two sources were silently
+missing from the list.
+
+**How it was caught:** by asking real questions in the UI with a real model, and reading the answer instead
+of only checking that one arrived.
+
+**Fix:** grouped forms (`[S1, S2]`, `[S1; S3]`, `[S2-S4]`) are split into single tags before validation, the
+prompt asks for one bracket per id, and a test covers it. The same real-model session found two more gaps
+the mock couldn't show:
+- The committed `.env.example` had Windows line endings, and Node's `--env-file` keeps the `\r`, so a copied
+  `.env` produced the model name `"gpt-4.1-mini\r"`. Config values are now trimmed.
+- Gemini's free tier limits embeddings to 30k tokens a minute, so every long PDF failed to index, and "Retry"
+  failed the same way. Embedding now uses smaller batches and waits as long as the provider asks.
+- The "not relevant" cutoff of 0.2 was a guess. Measured with Gemini, off-topic questions scored 0.45–0.49,
+  so the cutoff never triggered. It's now configurable and set from measurements (see the README).
+
+**Lesson:** a mock proves the plumbing, not the behaviour. Anything that depends on what a model writes
+needs at least one run against a real model.
+
 ### Two smaller ones
 
 - **Header/footer stripping deleted real content.** The first version treated digits as wildcards so that

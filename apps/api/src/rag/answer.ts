@@ -1,5 +1,6 @@
 import type { Db } from "../db/index.js";
 import { ai } from "../ai/provider.js";
+import { config } from "../config.js";
 import { answerPrompt, NOT_FOUND, rewritePrompt } from "./prompts.js";
 import { retrieve, type RetrievedChunk } from "./retrieve.js";
 
@@ -71,7 +72,7 @@ export async function* answerQuestion(
   yield { type: "status", stage: "searching", query: standalone };
 
   const sources = await retrieve(db, userId, standalone, documentIds);
-  const anyRelevant = sources.some((s) => s.keywordHit || s.similarity >= 0.2);
+  const anyRelevant = sources.some((s) => s.keywordHit || s.similarity >= config.RELEVANCE_THRESHOLD);
 
   let raw = NOT_FOUND;
   if (anyRelevant) {

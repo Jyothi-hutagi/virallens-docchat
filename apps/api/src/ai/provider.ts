@@ -10,7 +10,10 @@ export interface AiProvider {
   stream(task: Task, messages: ChatMessage[]): AsyncIterable<string>;
 }
 
-const EMBED_BATCH = 64;
+// ~32 chunks x ~400 tokens stays under small per-minute token quotas (Gemini free tier: 30k/min),
+// which a single oversized request could never fit into, however long it waited.
+const EMBED_BATCH = 32;
+const RATE_LIMIT_RETRIES = 8;
 
 class OpenAiProvider implements AiProvider {
   private client = new OpenAI({ apiKey: config.OPENAI_API_KEY, baseURL: config.OPENAI_BASE_URL });
@@ -18,11 +21,13 @@ class OpenAiProvider implements AiProvider {
   async embed(texts: string[]) {
     const out: number[][] = [];
     for (let i = 0; i < texts.length; i += EMBED_BATCH) {
-      const res = await this.client.embeddings.create({
-        model: config.EMBEDDING_MODEL,
-        input: texts.slice(i, i + EMBED_BATCH),
-        dimensions: config.EMBEDDING_DIMENSIONS,
-      });
+      const res = await withRateLimitRetry(() =>
+        this.client.embeddings.create({
+          model: config.EMBEDDING_MODEL,
+          input: texts.slice(i, i + EMBED_BATCH),
+          dimensions: config.EMBEDDING_DIMENSIONS,
+        }),
+      );
       out.push(...res.data.sort((a, b) => a.index - b.index).map((d) => d.embedding));
     }
     return out;
@@ -95,6 +100,29 @@ function hashEmbed(text: string, dims: number) {
   }
   const norm = Math.hypot(...v) || 1;
   return v.map((x) => x / norm);
+}
+
+/**
+ * Per-minute rate limits clear by themselves, so long documents are embedded slowly rather than failing.
+ * Exhausted credit or daily quotas don't clear within minutes and are surfaced immediately.
+ * Gemini's OpenAI-compatible API puts the wait in the message ("retry in 24.3s"), not a Retry-After header,
+ * so the SDK's own retries give up too early.
+ */
+export async function withRateLimitRetry<T>(fn: () => Promise<T>, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      const e = err as { status?: number; code?: unknown; message?: string; error?: unknown };
+      const message = e.message ?? "";
+      const permanent =
+        ["insufficient_quota", "credit_balance_exhausted"].includes(String(e.code)) ||
+        /per ?day|billing_hard_limit/i.test(message + JSON.stringify(e.error ?? ""));
+      if (e.status !== 429 || permanent || attempt >= RATE_LIMIT_RETRIES) throw err;
+      const hinted = Number(message.match(/retry in ([\d.]+)\s*s/i)?.[1]);
+      await sleep(Math.min(Number.isFinite(hinted) ? hinted * 1000 + 500 : 2 ** attempt * 2000, 65_000));
+    }
+  }
 }
 
 let provider: AiProvider | undefined;

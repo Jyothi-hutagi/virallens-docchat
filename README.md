@@ -33,6 +33,11 @@ in `apps/api/data/`. To use a real Postgres instead, set `DATABASE_URL` (the sch
 useful for trying the UI. `OPENAI_BASE_URL` points it at any OpenAI-compatible endpoint (Azure proxy,
 OpenRouter, a local Ollama, …).
 
+**No paid key?** Google Gemini's free tier works with no code change; the settings are in `.env.example`.
+I tested the app end to end on it. Two caveats: Google may use free-tier inputs to improve its products, so
+use documents you don't mind sharing; and the free tier allows 30k embedding tokens a minute, so a long PDF
+takes a few minutes to index (the app waits out rate limits instead of failing).
+
 **Deploying:** any Node host with a persistent disk (Railway, Render, Fly, a VM) works: build, run
 `npm start`, mount a volume at `DATA_DIR` (or set `DATABASE_URL`), set `NODE_ENV=production` (Secure cookies,
 needs HTTPS) and `WEB_ORIGIN` to the public URL. Only port 3000 needs to be public; the web app proxies `/api`
@@ -135,6 +140,11 @@ question ─► rewrite follow-ups into a standalone question
 - **Deterministic checks after the LLM rather than a second "judge" LLM call.** Number and citation checks are
   free, instant, explainable and can't hallucinate. An LLM judge for claim-level entailment is the next step
   (see risks).
+- **A measured "not relevant" cutoff, per embedding model.** Similarity scales differ between models, so
+  `RELEVANCE_THRESHOLD` is configurable. On two real PDFs (a research paper with results tables and a
+  16-page shareholder letter), Gemini embeddings scored 0.70–0.82 for answerable questions and 0.45–0.49
+  for off-topic ones, so 0.6 is used there. The model's own `NOT_FOUND` remains a second line of defence:
+  off-topic questions above the cutoff still came back "not found".
 - **Small chunks (~350 tokens), top 8.** Makes citations precise enough to check by eye; the cost is that
   answers needing a long span of text can miss context.
 - **Embeddings carry context.** Each chunk is embedded with its document title and section heading, so a
