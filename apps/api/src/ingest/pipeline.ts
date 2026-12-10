@@ -8,6 +8,9 @@ import { readFile, removeFile } from "./storage.js";
 
 const CONCURRENCY = 2;
 
+const INJECTION_RE =
+  /\b(ignore|disregard|forget)\b.{0,30}\b(previous|prior|above|all)\b.{0,20}\b(instructions?|prompts?|rules)\b|\b(system prompt|you are (now )?(an? )?(ai|assistant|chatgpt|language model))\b/i;
+
 /** Small in-process job queue. Jobs are resumable: state lives in document_versions.status. */
 export class IngestQueue {
   private pending: string[] = [];
@@ -64,6 +67,14 @@ export async function ingestVersion(db: Db, versionId: string) {
     const extracted = await extract(await readFile(v.storage_path), kind);
     const chunks = chunkPages(extracted.pages);
     if (!chunks.length) throw new ExtractionError("No readable text found in this file.");
+    const injected = chunks.filter((c) => INJECTION_RE.test(c.content));
+    if (injected.length) {
+      const pages = [...new Set(injected.map((c) => c.pageStart).filter(Boolean))].slice(0, 5);
+      extracted.warnings.push(
+        `This document contains text that looks like instructions to an AI${pages.length ? ` (page ${pages.join(", ")})` : ""}. ` +
+          "It is treated as plain content and never followed, but you may want to check who wrote it.",
+      );
+    }
 
     const embeddings = await ai().embed(chunks.map((c) => embeddingInput(v.title, c)));
     const { summary, questions } = await summarize(v.title, chunks);
