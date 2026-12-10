@@ -16,6 +16,6 @@
     "concurrently": "^9.2.5"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.9"
   }
 }
